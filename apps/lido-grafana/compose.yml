@@ -5,7 +5,7 @@ name: lido-fleet
 x-role: ${COMPOSE_PROFILES:?Keep COMPOSE_PROFILES in .env as shown in .env.example}
 
 x-control: &control
-  image: ${CONTROL_IMAGE:-ghcr.io/owlofmoistness/lido-grafana:0.5.0}
+  image: ${CONTROL_IMAGE:-ghcr.io/owlofmoistness/lido-grafana:0.8.0}
   pull_policy: ${CONTROL_PULL_POLICY:-always}
   profiles: ["true"]
   read_only: true

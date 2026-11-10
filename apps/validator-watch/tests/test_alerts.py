@@ -36,6 +36,103 @@ class Alerts(unittest.TestCase):
         self.store.save(sample(epoch,affected,expected,clients),enabled,self.policy)
     def messages(self):
         return [row['content'] for row in self.store.db.execute('SELECT * FROM outbox ORDER BY created,id')]
+
+    def split_policy(self, source_target='10', head='50'):
+        self.policy = Policy.from_env({
+            'ATTESTATION_SOURCE_TARGET_PER_THOUSAND': source_target,
+            'ATTESTATION_HEAD_PER_THOUSAND': head,
+        })
+
+    def components(self, epoch, source=(), target=(), head=(), clients=('Apple',)):
+        result = sample(epoch, affected=0, clients=clients)
+        for i, row in enumerate(result['attestations']):
+            row.update(source=i % 200 not in source, target=i % 200 not in target,
+                       head=i % 200 not in head)
+        self.store.save(result, True, self.policy)
+
+    def test_split_head_allowance_and_exact_threshold(self):
+        self.split_policy()
+        self.components(1, head=range(9)); self.components(2, head=range(9))
+        self.assertEqual(self.messages(), [])
+        self.components(3, head=range(10)); self.components(4, head=range(10))
+        self.assertEqual(len(self.messages()), 1)
+        self.assertIn('source/target 0/200 (0.00 per 1,000)', self.messages()[0])
+        self.assertIn('head 10/200 (50.00 per 1,000)', self.messages()[0])
+
+    def test_split_source_target_union_not_sum(self):
+        self.split_policy()
+        self.components(1, source=[0], target=[0], head=[0])
+        self.components(2, source=[0], target=[0], head=[0])
+        self.assertEqual(self.messages(), [])
+        self.components(3, source=[0], target=[1])
+        self.components(4, source=[0], target=[1])
+        self.assertIn('source/target 2/200 (10.00 per 1,000)', self.messages()[0])
+
+    def test_split_either_category_can_qualify_and_both_must_recover(self):
+        self.split_policy()
+        self.components(1, source=[0, 1])
+        self.components(2, head=range(10))
+        self.assertEqual(len(self.messages()), 1)
+        self.store.db.close(); self.store = Store(self.path)
+        self.components(3, target=[0, 1]); self.components(4, target=[0, 1])
+        self.assertEqual(len(self.messages()), 1)
+        self.components(5, source=[0], head=range(9))
+        self.components(6, source=[0], head=range(9))
+        self.assertEqual(len(self.messages()), 2)
+        self.assertIn('Both rates below their thresholds', self.messages()[1])
+
+    def test_split_rates_are_not_added_and_legacy_is_preserved(self):
+        self.split_policy(head='10')
+        self.components(1, source=[0], head=[1])
+        self.components(2, source=[0], head=[1])
+        self.assertEqual(self.messages(), [])
+        self.policy = Policy.from_env({'ATTESTATION_SOURCE_TARGET_PER_THOUSAND': '',
+                                      'ATTESTATION_HEAD_PER_THOUSAND': ''})
+        self.components(3, source=[0], head=[1])
+        self.assertEqual(self.messages(), [])
+        self.components(4, source=[0], head=[1])
+        self.assertIn('2/200 affected', self.messages()[0])
+
+    def test_split_gap_zero_duties_and_threshold_changes_reset_streaks(self):
+        self.split_policy()
+        self.components(1, source=[0, 1])
+        self.store.gap(2, 768, 'unavailable')
+        self.components(3, source=[0, 1])
+        self.assertEqual(self.messages(), [])
+        self.split_policy(head='60')
+        self.components(4, source=[0, 1])
+        self.assertEqual(self.messages(), [])
+        self.collect(5, 0, 0)
+        self.components(6, source=[0, 1])
+        self.assertEqual(self.messages(), [])
+        self.components(7, source=[0, 1])
+        self.assertEqual(len(self.messages()), 1)
+        self.split_policy(source_target='20', head='60')
+        self.components(8); self.assertEqual(len(self.messages()), 1)
+        self.components(9); self.assertIn('recovered', self.messages()[1])
+
+    def test_split_fractional_thresholds_validation_and_legacy_override(self):
+        self.split_policy('0.5', '1000')
+        self.assertEqual(self.policy.source_target_per_thousand, Decimal('0.5'))
+        self.collect(1, 1, 2000); self.collect(2, 1, 2000)
+        self.assertIn('source/target 1/2000 (0.50 per 1,000)', self.messages()[0])
+        names = ('ATTESTATION_SOURCE_TARGET_PER_THOUSAND', 'ATTESTATION_HEAD_PER_THOUSAND')
+        for name in names:
+            for value in ('', '0', '-1', '1001', 'NaN', 'Infinity', 'bad'):
+                with self.subTest(name=name, value=value), self.assertRaises(ValueError):
+                    Policy.from_env({**dict.fromkeys(names, '10'), name: value})
+        policy = Policy.from_env({**dict.fromkeys(names, '50'), 'ATTESTATION_ISSUE_PER_THOUSAND': 'bad'})
+        self.assertEqual(policy.head_per_thousand, Decimal('50'))
+
+    def test_split_fleet_message_stays_within_discord_limit(self):
+        self.split_policy()
+        clients = tuple(f'Client-{i:02d}-' + 'x' * 40 for i in range(20))
+        self.components(1, source=[0, 1], clients=clients)
+        self.components(2, source=[0, 1], clients=clients)
+        self.assertEqual(len(self.messages()), 1)
+        self.assertLessEqual(len(self.messages()[0]), 2000)
+        self.assertIn('more clients; see Grafana.', self.messages()[0])
+        self.assertIn('source/target 2/200', self.messages()[0])
     def test_exact_ten_per_thousand_counts_duties_once_and_requires_two_epochs(self):
         self.collect(1);self.assertEqual(self.messages(),[])
         self.collect(2)

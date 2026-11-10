@@ -56,7 +56,7 @@ class StandaloneCompose(unittest.TestCase):
         self.assertEqual(collector['volumes'][0]['target'], '/inventory')
         self.assertNotIn('GRAFANA_ADMIN_PASSWORD', collector['environment'])
         tunnels = hub['services']['tunnels']
-        self.assertEqual(tunnels['image'], 'ghcr.io/owlofmoistness/lido-grafana:0.5.0')
+        self.assertEqual(tunnels['image'], 'ghcr.io/owlofmoistness/lido-grafana:0.8.0')
         self.assertNotIn('GRAFANA_ADMIN_PASSWORD', tunnels['environment'])
         for mount in tunnels['volumes']:
             self.assertTrue(mount['read_only'])

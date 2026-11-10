@@ -63,9 +63,10 @@ Edit `.env`:
 - `GRAFANA_ADMIN_PASSWORD`: a unique password for this Grafana instance.
 - `DISCORD_WEBHOOK_URL`: your webhook between single quotes; leave empty to disable
   Discord. All normal configuration, including credentials, can stay in `.env`.
-- `ATTESTATION_ISSUE_PER_THOUSAND=10` and `ATTESTATION_ISSUE_EPOCHS=2`: alert when a
-  client's affected-duty rate is at least 10 per 1,000 (1%) in each of two consecutive checked
-  epochs. The epoch setting also controls recovery persistence.
+- `ATTESTATION_SOURCE_TARGET_PER_THOUSAND=10` and `ATTESTATION_HEAD_PER_THOUSAND=10`:
+  separate per-client limits for duties missing source or target, and duties missing head.
+  Either rate reaching its limit qualifies. `ATTESTATION_ISSUE_EPOCHS=2` requires two
+  consecutive checked epochs and also controls recovery persistence.
 - `COLLECTOR_ALERT_AFTER_SECONDS=300`: alert after five minutes of collection
   failure while the process is still running.
 
@@ -165,7 +166,8 @@ Discord is optional and disabled by default. In `.env`, set:
 
 ```ini
 DISCORD_WEBHOOK_URL='https://discord.com/api/webhooks/REPLACE_ID/REPLACE_TOKEN'
-ATTESTATION_ISSUE_PER_THOUSAND=10
+ATTESTATION_SOURCE_TARGET_PER_THOUSAND=10
+ATTESTATION_HEAD_PER_THOUSAND=50
 ATTESTATION_ISSUE_EPOCHS=2
 COLLECTOR_ALERT_AFTER_SECONDS=300
 ```
@@ -185,22 +187,39 @@ empty optional `secrets/` directory automatically; no secret file is required.
 | Condition | Default notification |
 | --- | --- |
 | Confirmed missed proposal | Every missed proposal, with client, public key, slot, scheduled and detection times |
-| Repeated attestation issues | At least 10 affected duties per 1,000 in **each of two consecutive checked epochs**, per client |
+| Repeated attestation issues | Source/target OR head rate reaches its configured limit in **each of two consecutive checked epochs**, per client; example-file limits are both 10 per 1,000 |
 | Several clients cross together | One grouped fleet notification; shared-cause diagnosis is not assumed |
-| Attestation recovery | Two consecutive checked epochs below 10 per 1,000 |
+| Attestation recovery | Two consecutive checked epochs with BOTH rates below their respective limits |
 | Collection unavailable | One alert after 300 seconds of sustained failure while the collector runs |
 | Collection recovery | One message when recent collection resumes; historical recovery continues separately |
 
-An affected attestation is missing **any** source, target or head credit. Each duty
-counts once in the rate, even when all three flags are absent. With 200 active
-validators, two affected duties per epoch equal 10 per 1,000. With 50 active validators,
-one affected duty is 20 per 1,000. The denominator uses checked active duties, not loaded keys
+The source/target rate counts a duty once if **either source or target** credit is
+missing, including when both are missing. The head rate separately counts duties
+missing head credit. A duty missing all three contributes once to each rate; the
+two rates are never added together. With 200 checked duties, two misses in a category
+equal 10 per 1,000. With 50 checked duties, one miss is 20 per 1,000.
+The denominator uses checked active duties, not loaded keys
 or an assumed 99% host uptime. These alerts use exact per-epoch results, independent
 of the dashboard's hourly summary buckets and time-range selection.
 
-The threshold accepts decimals greater than zero and up to 1,000. Set `10` for 1%,
+Each threshold accepts decimals greater than zero and up to 1,000. Set `10` for 1%,
 `5` for 0.5%, or `1` for 0.1%; lower values are more sensitive. It is a normalized
 rate, so the client does not need 1,000 validators.
+
+The Discord example above uses 10 per 1,000 (1%) for source/target and 50 per 1,000
+(5%) for head, allowing more head misses without relaxing the source/target rule.
+Either category can qualify in each consecutive epoch; the category need not be
+the same across the streak. Messages report both rates and their limits.
+Dashboard issue totals continue to include all observed issues regardless of alert limits.
+
+For an existing deployment, update the Watch image **and** its Compose file, add
+both new settings to `.env`, then run `docker compose up -d`. An old Compose file
+will not pass the new settings into the collector. If both settings are unset or
+empty, the existing `ATTESTATION_ISSUE_PER_THOUSAND` rule is preserved exactly:
+count a duty once if any source, target or head credit is missing (default 10).
+Setting only one new threshold is an error. When both are set, they replace the
+legacy threshold. Changing thresholds resets confirmation/recovery streaks;
+an already open incident stays open until recovery is confirmed.
 
 Ongoing incidents do not send a new message every epoch. Alert state and the outbox
 survive restarts. Gaps and epochs without duties break the consecutive-epoch streak;
